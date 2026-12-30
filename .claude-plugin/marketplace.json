@@ -1,0 +1,17 @@
+{
+  "name": "gitapprove",
+  "owner": { "name": "GitApprove" },
+  "metadata": {
+    "description": "GitApprove plugins for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "gitapprove",
+      "source": "./plugins/claude-code",
+      "description": "GitApprove review pane, status band and merge guards for Claude Code, plus the GitApprove MCP server.",
+      "version": "0.1.0",
+      "author": { "name": "GitApprove" },
+      "homepage": "https://gitapprove.com"
+    }
+  ]
+}
