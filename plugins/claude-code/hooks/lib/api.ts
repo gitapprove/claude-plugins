@@ -21,11 +21,28 @@ import type { FixAllLogPage } from "./fixAllLog.ts";
 import type { PagesState } from "./pages.ts";
 import type { PrQueueAdded, PrQueueState } from "./queue.ts";
 import type { PrVersion, PrVersionList, PrVersionRequest } from "./versions.ts";
-import type { GitRemoteAddonState, GitRemoteTier } from "./gitRemoteAddon.ts";
+import type { OrgProductState } from "./products.ts";
 import type { Stack } from "./stack.ts";
 import type { SearchArgs, SearchResponse } from "./search.ts";
 import type { DepAlertFix, DepAlertPage, PrDependencyReview, PrDependencySummary } from "./deps.ts";
-import type { DeclaredAuthor, PrConflicts, PrRequirements } from "./agentWorkflow.ts";
+import type {
+  ConflictRun,
+  DeclaredAuthor,
+  PrConflictAgent,
+  PrConflicts,
+  PrRequirements,
+} from "./agentWorkflow.ts";
+import type {
+  LineAccountLite,
+  NeedsMeLite,
+  StepChangesLite,
+  TicketDetailLite,
+  TicketMessageLite,
+  TicketOutputLite,
+  TicketPageLite,
+  TicketPlanPageLite,
+  TicketRunLite,
+} from "./projects.ts";
 import {
   LOG_PAGE_LINES,
   normalizePrActions,
@@ -329,6 +346,8 @@ export interface AcceptanceCriteria {
       verdict: "fully" | "partially" | "not addressed" | null;
       judged: boolean;
       reason: string | null;
+      /** For a met criterion: what to confirm before relying on it. */
+      concern?: string | null;
       captureEvidence: {
         status: "supported" | "contradicted" | "partly" | "not-evidenced";
         items: Array<{ ref: string; file: string; startLine: number; finding: string | null }>;
@@ -576,6 +595,15 @@ export interface QuizState {
   answers?: QuizAnswerState[];
   /** The first unanswered question, or `total` when the attempt is complete. */
   currentIndex?: number;
+  /** Where the approval rules require passing this quiz. No score of anyone. */
+  requirement?: {
+    mode: "approvals" | "approvals_and_merges";
+    waived: string | null;
+    passed: boolean;
+    /** False when this key's answers do not count. */
+    canPass: boolean;
+    needed: number;
+  };
 }
 // The wire counts questions and options from 1 (questionNumber, chosenOption, correctOption,
 // nextQuestionNumber, currentQuestionNumber); the pane works with 0-based positions in the
@@ -725,6 +753,21 @@ interface RequestOptions {
 
 const enc = encodeURIComponent;
 
+/** A repository's page on GitApprove: `/g/{owner}/{repo}` (`/repos` when its name is not known). */
+export function repoWebPath(fullName: string | null | undefined): string {
+  return fullName ? `/g/${fullName.split("/").map(enc).join("/")}` : "/repos";
+}
+
+/** A pull request's review page on GitApprove (`/review` when its repository is not known). */
+export function pullWebUrl(
+  base: string,
+  pr: { repoFullName: string | null; number: number },
+): string {
+  return pr.repoFullName
+    ? `${base}${repoWebPath(pr.repoFullName)}/pulls/${pr.number}`
+    : `${base}/review`;
+}
+
 /** The PR a number refers to (pure; see findPrByNumber). */
 export function pickPrByNumber(
   items: PrListItem[],
@@ -867,8 +910,8 @@ export function createClient(options: ClientOptions) {
     hasApiKey: apiKey !== null,
     hasGithubToken: githubToken !== null,
     /** Web link for a PR's review page (the Matryoshka outline lives there). */
-    webUrl: (prId: string) => `${baseUrl}/review/${enc(prId)}`,
-    repoWebUrl: (repoId: string) => `${baseUrl}/repos/${enc(repoId)}`,
+    webUrl: (pr: { repoFullName: string | null; number: number }) => pullWebUrl(baseUrl, pr),
+    repoWebUrl: (fullName: string) => `${baseUrl}${repoWebPath(fullName)}`,
 
     // --- PRs ---
     listPrs(opts: { number?: number; limit?: number; cursor?: string | null } = {}) {
@@ -929,7 +972,7 @@ export function createClient(options: ClientOptions) {
         query: { side, kind },
       }),
     // There is no v1 Matryoshka route for a PR: the PR tab shows chunks and guidance and
-    // links to the web outline (webUrl).
+    // links to the web outline.
 
     // --- comments ---
     postComment: (
@@ -1012,6 +1055,9 @@ export function createClient(options: ClientOptions) {
           body: { questionNumber: questionIndex + 1, chosenOption: chosenDisplay + 1 },
         }),
       ),
+    /** Asks for an evidence run of the PR's newest commit (scope evidence:write). */
+    startEvidenceRun: (id: string) =>
+      request<{ runId: string }>("POST", `${prPath(id)}/evidence/run`),
     startAiReview: (id: string) =>
       request<{ run: { state: string }; existing: boolean }>(
         "POST",
@@ -1032,7 +1078,7 @@ export function createClient(options: ClientOptions) {
     getPrQueue: (id: string) => request<PrQueueState>("GET", `${prPath(id)}/queue`),
     queuePr: (id: string) => request<PrQueueAdded>("POST", `${prPath(id)}/queue`, { body: {} }),
     unqueuePr: (id: string) => request<{ removed: boolean }>("DELETE", `${prPath(id)}/queue`),
-    // --- a different version of a PR (prs:write for the writes; billed; High plan) ---
+    // --- a different version of a PR (prs:write for the writes; billed; the AI agents product) ---
     listPrVersions: (id: string) => request<PrVersionList>("GET", `${prPath(id)}/versions`),
     createPrVersion: (id: string, body: PrVersionRequest) =>
       request<{ version: PrVersion; existing: boolean }>("POST", `${prPath(id)}/versions`, {
@@ -1058,10 +1104,12 @@ export function createClient(options: ClientOptions) {
         { body: {} },
       ),
 
-    // --- Git remote add-on (read scope to read, billing:write to switch; owner/admin only) ---
-    getGitRemoteAddon: () => request<GitRemoteAddonState>("GET", "/api/v1/org/git-remote-addon"),
-    setGitRemoteAddon: (body: { on: boolean; tier?: GitRemoteTier }) =>
-      request<GitRemoteAddonState>("POST", "/api/v1/org/git-remote-addon", { body }),
+    // --- products (read scope to read; billing:write and an owner or admin to switch) ---
+    getOrgProducts: () => request<{ products: OrgProductState[] }>("GET", "/api/v1/org/products"),
+    setOrgProduct: (change: { id: string; on: boolean }) =>
+      request<{ products: OrgProductState[] }>("PATCH", "/api/v1/org/products", {
+        body: { products: [change] },
+      }),
 
     // --- git remote (forking needs git:write; the mod never mints a git token) ---
     getCloneUrl: (repo: string) =>
@@ -1151,6 +1199,11 @@ export function createClient(options: ClientOptions) {
       ),
     // --- conflicts and approval requirements (read) ---
     getPrConflicts: (id: string) => request<PrConflicts>("GET", `${prPath(id)}/conflicts`),
+    getConflictAgent: (id: string) =>
+      request<PrConflictAgent>("GET", `${prPath(id)}/conflicts/agent`),
+    /** Commits the merge of the base to the PR's branch, and is billed (prs:write, git:write). */
+    startConflictAgent: (id: string) =>
+      request<{ run: ConflictRun }>("POST", `${prPath(id)}/conflicts/agent`),
     getPrRequirements: (id: string) => request<PrRequirements>("GET", `${prPath(id)}/requirements`),
 
     /** A pull request's dependency review (what it changes, the advisories it adds or fixes). */
@@ -1238,6 +1291,10 @@ export function createClient(options: ClientOptions) {
     },
     cancelRun: (repo: string, number: number) =>
       request<unknown>("POST", runsRoutes.cancel(repo, number), { body: {} }),
+    rerunJob: (repo: string, jobId: string) =>
+      request<unknown>("POST", runsRoutes.jobRerun(repo, jobId), { body: {} }),
+    cancelJob: (repo: string, jobId: string) =>
+      request<unknown>("POST", runsRoutes.jobCancel(repo, jobId), { body: {} }),
     dispatchWorkflow: async (
       repo: string,
       workflow: string,
@@ -1279,6 +1336,66 @@ export function createClient(options: ClientOptions) {
     publishSplit: (id: string, opts: { confirmUnbuilt?: boolean } = {}) =>
       request<{ ok: boolean; split: SplitDtoLite }>("POST", `${prPath(id)}/split/publish`, {
         body: opts.confirmUnbuilt ? { confirmUnbuilt: true } : {},
+      }),
+
+    // --- projects: tickets (tickets:read; posting and approving need tickets:write) ---
+    listTickets: (
+      q: {
+        repo?: string | null;
+        needs?: "person";
+        closed?: boolean;
+        limit?: number;
+        cursor?: string | null;
+      } = {},
+    ) =>
+      request<TicketPageLite>("GET", "/api/v1/tickets", {
+        query: {
+          repo: q.repo,
+          needs: q.needs,
+          closed: q.closed === undefined ? undefined : String(q.closed),
+          sort: "updated",
+          limit: q.limit,
+          cursor: q.cursor,
+        },
+      }),
+    getTicket: (id: string) => request<TicketDetailLite>("GET", `/api/v1/tickets/${enc(id)}`),
+    getTicketPlan: (id: string) =>
+      request<TicketPlanPageLite>("GET", `/api/v1/tickets/${enc(id)}/plan`),
+    /** Starts the agent, which is billed: ask before calling. */
+    approveTicketPlan: (id: string, planId: string, revision: number) =>
+      request<TicketPlanPageLite>("POST", `/api/v1/tickets/${enc(id)}/plan/approve`, {
+        body: { planId, revision },
+      }),
+    listTicketMessages: (id: string, q: { limit?: number; beforeSeq?: number } = {}) =>
+      request<{ messages: TicketMessageLite[]; more: boolean }>(
+        "GET",
+        `/api/v1/tickets/${enc(id)}/messages`,
+        { query: { limit: q.limit, beforeSeq: q.beforeSeq } },
+      ),
+    /** A message may start the agent, which is billed: ask before calling. */
+    postTicketMessage: (id: string, body: string, clientId?: string) =>
+      request<unknown>("POST", `/api/v1/tickets/${enc(id)}/messages`, {
+        body: clientId ? { body, clientId } : { body },
+      }),
+    listTicketRuns: (id: string) =>
+      request<{ runs: TicketRunLite[] }>("GET", `/api/v1/tickets/${enc(id)}/runs`),
+    getTicketOutput: (id: string) =>
+      request<TicketOutputLite>("GET", `/api/v1/tickets/${enc(id)}/output`),
+    getStepChanges: (id: string, stepId: string) =>
+      request<StepChangesLite>("GET", `/api/v1/tickets/${enc(id)}/steps/${enc(stepId)}/review`),
+    /** `undone` commits the lines as they were before the step: ask before calling. */
+    reviewTicketStep: (
+      id: string,
+      stepId: string,
+      change: { path: string; hunk: number; verdict: "kept" | "undone" },
+    ) =>
+      request<unknown>("POST", `/api/v1/tickets/${enc(id)}/steps/${enc(stepId)}/review`, {
+        body: change,
+      }),
+    getNeedsMe: () => request<NeedsMeLite>("GET", "/api/v1/needs-me"),
+    getLineHistory: (repo: string, path: string, line: number, ref: string) =>
+      request<{ account: LineAccountLite }>("GET", `/api/v1/repos/${enc(repo)}/line-history`, {
+        query: { path, line, ref },
       }),
 
     // --- local ---

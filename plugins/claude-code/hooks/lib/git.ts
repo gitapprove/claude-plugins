@@ -399,6 +399,13 @@ const SENSITIVE_NAMES: RegExp[] = [
   /^client_secrets?.*\.json$/,
 ];
 
+/** Names the list above catches that hold no secret: templates, public keys, source and docs. */
+const HARMLESS_NAMES: RegExp[] = [
+  /^\.env(\..+)?\.(example|sample|template)$/,
+  /^id_.*\.pub$/,
+  /^secrets\.(.+\.)?(ts|tsx|js|jsx|mjs|cjs|go|rs|java|kt|cs|swift|md)$/,
+];
+
 /** An untracked path whose name says it holds secrets or a database: sent only when asked for. */
 export function isSensitivePath(path: string): boolean {
   const parts = path
@@ -410,5 +417,6 @@ export function isSensitivePath(path: string): boolean {
   if (parts.some((x) => SENSITIVE_DIRS.has(x))) return true;
   if (parts.slice(-2).join("/") === ".docker/config.json") return true;
   const base = parts[parts.length - 1];
+  if (HARMLESS_NAMES.some((re) => re.test(base))) return false;
   return SENSITIVE_NAMES.some((re) => re.test(base));
 }

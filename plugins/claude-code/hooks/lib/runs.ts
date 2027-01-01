@@ -17,6 +17,7 @@
 // text only: control characters (terminal escapes included) are removed first, and nothing in it
 // is read as a decision or as markup.
 
+import { repoWebPath } from "./api.ts";
 import { plainLogText } from "./evidenceLogs.ts";
 
 export const RUNS_READ_SCOPE = "actions:read";
@@ -38,6 +39,10 @@ export const runsRoutes = {
     `/api/v1/repos/${enc(repo)}/actions/runs/${number}/rerun`,
   cancel: (repo: string, number: number) =>
     `/api/v1/repos/${enc(repo)}/actions/runs/${number}/cancel`,
+  jobRerun: (repo: string, jobId: string) =>
+    `/api/v1/repos/${enc(repo)}/actions/jobs/${enc(jobId)}/rerun`,
+  jobCancel: (repo: string, jobId: string) =>
+    `/api/v1/repos/${enc(repo)}/actions/jobs/${enc(jobId)}/cancel`,
   /**
    * Plain text, one log line per line; query `after` (the last line number already read, 0 for
    * the start) and `limit` (at most 5000); the paging is in the `x-log-*` response headers.
@@ -454,20 +459,21 @@ export function prActionsText(a: PrActions, now = Date.now()): string {
   return out.join("\n");
 }
 
-/** The run's page on GitApprove: the server's `url`, else built from the repository id. */
+/** The run's page on GitApprove: the server's `url`, else built from the repository's name. */
 export function runWebUrl(
   base: string,
-  r: Pick<RunSummary, "url" | "repoId" | "number">,
+  r: Pick<RunSummary, "url" | "number">,
+  repo: string | null,
 ): string | null {
   if (r.url && /^https?:\/\//i.test(r.url)) return r.url;
-  return r.repoId ? `${base}/repos/${enc(r.repoId)}/actions/runs/${r.number}` : null;
+  return repo ? `${base}${repoWebPath(repo)}/actions/runs/${r.number}` : null;
 }
 
 // ---------------------------------------------------------------------------
 // /gitapprove-runs
 
 export const RUNS_USAGE =
-  "Usage: /gitapprove-runs [list [--all] [--workflow <file>] | view <n> | logs <job> [--run <n>] | rerun <n> [--failed] [--yes] | cancel <n> [--yes] | dispatch <workflow> [--ref <branch>] [--input key=value ...] [--yes]]";
+  "Usage: /gitapprove-runs [list [--all] [--workflow <file>] | view <n> | logs <job> [--run <n>] | rerun <n> [--failed] [--yes] | cancel <n> [--yes] | rerun-job <job> [--run <n>] [--yes] | cancel-job <job> [--run <n>] [--yes] | dispatch <workflow> [--ref <branch>] [--input key=value ...] [--yes]]";
 
 export type RunsCommand =
   | { action: "list"; all: boolean; workflow: string | null }
@@ -475,6 +481,7 @@ export type RunsCommand =
   | { action: "logs"; job: string; run: number | null }
   | { action: "rerun"; number: number; failedOnly: boolean; yes: boolean }
   | { action: "cancel"; number: number; yes: boolean }
+  | { action: "rerun-job" | "cancel-job"; job: string; run: number | null; yes: boolean }
   | {
       action: "dispatch";
       workflow: string;
@@ -483,7 +490,7 @@ export type RunsCommand =
       yes: boolean;
     };
 
-const WRITE_ACTIONS = ["rerun", "cancel", "dispatch"] as const;
+const WRITE_ACTIONS = ["rerun", "cancel", "rerun-job", "cancel-job", "dispatch"] as const;
 /** A write starts billable compute or ends a run, so it must be named; `--yes` confirms it. */
 export const isRunsWrite = (c: RunsCommand): boolean =>
   (WRITE_ACTIONS as readonly string[]).includes(c.action);
@@ -554,6 +561,11 @@ export function parseRunsArgs(arg: string): RunsCommand | { error: string } {
       const n = needNumber();
       return typeof n === "number" ? { action: "cancel", number: n, yes } : n;
     }
+    case "rerun-job":
+    case "cancel-job":
+      return rest.length === 1
+        ? { action, job: rest[0]!, run, yes }
+        : { error: `${action} needs one job (an id or a name). ${RUNS_USAGE}` };
     case "dispatch":
       return rest.length === 1
         ? { action: "dispatch", workflow: rest[0]!, ref, inputs, yes }
@@ -600,6 +612,21 @@ export function cancelConfirmText(number: number): string {
   ].join("\n");
 }
 
+export function jobConfirmText(c: {
+  action: "rerun-job" | "cancel-job";
+  job: string;
+  run: number | null;
+}): string {
+  const job = plainLogText(c.job);
+  const at = c.run === null ? "" : ` --run ${c.run}`;
+  return [
+    c.action === "rerun-job"
+      ? `Re-run job ${job} and the jobs that need it? This starts billable compute on GitApprove and counts against the organization's Actions spend.`
+      : `Cancel job ${job}? The rest of the run goes on; jobs that need this one are skipped unless their condition says otherwise. Time already used is billed.`,
+    `Nothing was sent. To do it, run: /gitapprove-runs ${c.action} ${job}${at} --yes`,
+  ].join("\n");
+}
+
 export function dispatchConfirmText(c: {
   workflow: string;
   ref: string;
@@ -618,6 +645,10 @@ export function rerunDoneText(number: number, r: { number: number | null }): str
   return `Re-run of #${number} started${r.number ? ` as run #${r.number}` : ""}. Run /gitapprove-runs to follow it.`;
 }
 export const cancelDoneText = (number: number) => `Cancel requested for run #${number}.`;
+export const jobRerunDoneText = (job: string, number: number) =>
+  `Re-run of job ${job} in run #${number} started. Run /gitapprove-runs to follow it.`;
+export const jobCancelDoneText = (job: string, number: number) =>
+  `Cancel requested for job ${job} in run #${number}.`;
 export const dispatchDoneText = (workflow: string, ref: string, number: number | null = null) =>
   `Dispatched ${plainLogText(workflow)} on ${plainLogText(ref)}${number ? ` as run #${number}` : ""}. Run /gitapprove-runs to follow it.`;
 

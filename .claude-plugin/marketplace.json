@@ -8,8 +8,8 @@
     {
       "name": "gitapprove",
       "source": "./plugins/claude-code",
-      "description": "GitApprove review pane, status band and merge guards for Claude Code, plus the GitApprove MCP server.",
-      "version": "0.1.0",
+      "description": "GitApprove review pane, status band and merge guards for Claude Code.",
+      "version": "0.1.1",
       "author": { "name": "GitApprove" },
       "homepage": "https://gitapprove.com"
     }

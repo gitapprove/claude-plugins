@@ -11,10 +11,14 @@
 // /gitapprove-search, /gitapprove-pages, /gitapprove-alerts, /gitapprove-architecture,
 // /gitapprove-automations and the Runs tab only read; the git remote hook only warns.
 // /gitapprove-alert-fix commits code and opens a pull request, so it is not immediate and does
-// nothing without --yes. /gitapprove-runs
+// nothing without --yes; so does /gitapprove-resolve-conflicts, whose agent commits to the PR's
+// branch. /gitapprove-runs
 // rerun, cancel and dispatch start or stop compute, so each is not immediate, must be named, and
-// does nothing without --yes. /gitapprove-git-remote-addon switches the Git remote add-on
-// (billing), so it is not immediate and a switch does nothing without --yes.
+// does nothing without --yes. /gitapprove-products switches the organization's products
+// (billing), so it is not immediate and a switch does nothing without --yes. /gitapprove-plan
+// approve starts the agent (billed) and /gitapprove-chat with a message posts under your name, so
+// neither is immediate and neither writes without --yes; /gitapprove-ticket, /gitapprove-needs-me,
+// /gitapprove-why and /gitapprove-pr quiz only read.
 
 import {
   bashCommand,
@@ -49,8 +53,19 @@ import {
   type QuizState,
 } from "./lib/api.ts";
 import {
+  chatCommand,
+  needsMeCommand,
+  planCommand,
+  quizStateCommand,
+  ticketCommand,
+  whyCommand,
+  type ProjectCommandDeps,
+} from "./lib/projectCommands.ts";
+import {
   claudeAuthor,
+  conflictAgentText,
   conflictsText,
+  resolveConfirmText,
   sessionLink,
   withSessionTrailer,
 } from "./lib/agentWorkflow.ts";
@@ -94,17 +109,16 @@ import {
   remoteHostIn,
 } from "./lib/gitRemote.ts";
 import { parseSearchArgs, searchText } from "./lib/search.ts";
-import {
-  gitRemoteAddonConfirmText,
-  gitRemoteAddonText,
-  parseGitRemoteAddonArgs,
-} from "./lib/gitRemoteAddon.ts";
+import { parseProductsArgs, productConfirmText, productsText } from "./lib/products.ts";
 import { pagesText } from "./lib/pages.ts";
 import { depAlertsText, depFixConfirmText, depFixDoneText, parseDepFixArgs } from "./lib/deps.ts";
 import {
   anyRunActive,
   cancelConfirmText,
   cancelDoneText,
+  jobCancelDoneText,
+  jobConfirmText,
+  jobRerunDoneText,
   cleanLogLine,
   dispatchConfirmText,
   dispatchDoneText,
@@ -194,7 +208,7 @@ export const PANE_ID = "gitapprove";
 export { POLL_MS };
 
 /** Reported to the approval page, and to the server with every request. */
-const MOD_VERSION = "0.1.0";
+const MOD_VERSION = "0.1.1";
 /** Where a browser sign-in's key is kept, in the mod's own store. */
 export const SIGN_IN_KEY = "signIn";
 
@@ -243,6 +257,12 @@ export const COMMANDS = [
     immediate: true,
   },
   {
+    name: "gitapprove-evidence-run",
+    description:
+      "GitApprove: run evidence on the newest commit of this branch's PR (uses evidence time; needs --yes)",
+    immediate: false,
+  },
+  {
     name: "gitapprove-fix",
     description:
       "GitApprove: run fix-all on this branch's PR (commits to the PR branch); `log` prints what the run started here did",
@@ -250,8 +270,7 @@ export const COMMANDS = [
   },
   {
     name: "gitapprove-ai-review",
-    description:
-      "GitApprove: AI review of this branch's PR when it is from a fork (billed, posts comments; needs --yes)",
+    description: "GitApprove: AI review of this branch's PR (billed, posts comments; needs --yes)",
     immediate: false,
   },
   {
@@ -275,7 +294,7 @@ export const COMMANDS = [
   {
     name: "gitapprove-runs",
     description:
-      "GitApprove Actions runs of this branch: [list|view <n>|logs <job>|rerun <n>|cancel <n>|dispatch <workflow>] (rerun, cancel and dispatch ask for --yes)",
+      "GitApprove Actions runs of this branch: [list|view <n>|logs <job>|rerun <n>|cancel <n>|rerun-job <job>|cancel-job <job>|dispatch <workflow>] (every write asks for --yes)",
     immediate: false,
   },
   {
@@ -309,9 +328,9 @@ export const COMMANDS = [
     immediate: true,
   },
   {
-    name: "gitapprove-git-remote-addon",
+    name: "gitapprove-products",
     description:
-      "GitApprove: the Git remote add-on: [status | on [team|enterprise] | off] (on and off change billing and need --yes)",
+      "GitApprove: the organization's products and prices: [status | <product> on|off] (on and off change billing and need --yes)",
     immediate: false,
   },
   {
@@ -328,7 +347,42 @@ export const COMMANDS = [
   {
     name: "gitapprove-pr",
     description:
-      "GitApprove: this branch's PR: conflicts (the files that conflict with the base branch; read only)",
+      "GitApprove: this branch's PR: conflicts (the files that conflict with the base branch) or quiz (the quiz requirement); read only",
+    immediate: true,
+  },
+  {
+    name: "gitapprove-resolve-conflicts",
+    description:
+      "GitApprove: have the agent resolve this branch's PR conflicts and commit the merge: --yes to start (billed), status to see how it goes",
+    immediate: false,
+  },
+  {
+    name: "gitapprove-ticket",
+    description:
+      "GitApprove: this branch's ticket, or [KEY]: status, agent, output verdict, quiz (read only)",
+    immediate: true,
+  },
+  {
+    name: "gitapprove-plan",
+    description:
+      "GitApprove: a ticket's plan: [KEY] [approve <version> --yes] (approving starts the agent, which is billed)",
+    immediate: false,
+  },
+  {
+    name: "gitapprove-chat",
+    description:
+      "GitApprove: a ticket's engineering chat: [KEY] [message --yes] (posting can start the agent)",
+    immediate: false,
+  },
+  {
+    name: "gitapprove-needs-me",
+    description: "GitApprove: what only you can do now (read only)",
+    immediate: true,
+  },
+  {
+    name: "gitapprove-why",
+    description:
+      "GitApprove: who wrote a line and why: <file>:<line> (ticket, decision, messages; read only)",
     immediate: true,
   },
 ] as const;
@@ -547,7 +601,7 @@ export function register(on: CcOn): void {
     waiting = io.clock.every(started.intervalSeconds * 1000, () => {
       void step().catch(() => undefined);
     }) as { cancel(): void };
-    return `To sign in, open ${started.link}\nand check the code there is ${started.userCode}. Approve it within ${Math.ceil(started.expiresInSeconds / 60)} minutes; a notice confirms it here.`;
+    return `To sign in, open ${started.link}\nand check the code there is ${started.userCode}. Approve it within ${Math.ceil(started.expiresInSeconds / 60)} minutes; a pop-up here confirms it. Then run /gitapprove to open the pane.`;
   }
 
   async function finishSignIn(io: CcApi, base: string, token: DeviceToken) {
@@ -568,7 +622,7 @@ export function register(on: CcOn): void {
     await getClient(io);
     startPolling(io);
     invalidate(io);
-    toast(io, `GitApprove: signed in to ${token.org.slug}.`);
+    toast(io, `GitApprove: signed in to ${token.org.slug}. Run /gitapprove to open the pane.`);
   }
 
   async function signOut(io: CcApi): Promise<string> {
@@ -606,6 +660,28 @@ export function register(on: CcOn): void {
       data.branch = git.branch;
     }
     return git;
+  }
+
+  /** What the Projects commands need about the checkout and its pull request. */
+  async function projectDeps(io: CcApi): Promise<ProjectCommandDeps> {
+    await refreshGit(io, false).catch(() => undefined);
+    syncCurrent();
+    const { repo, branch } = git;
+    return {
+      client: () => need(io),
+      repo,
+      branch,
+      // The poll's answer, else one lookup: asked only by the commands that need the PR.
+      pr: async () => {
+        if (current) return { id: current.id, number: current.number };
+        if (!repo || !branch) return null;
+        const c = await need(io);
+        const pr = await c.findPrForBranch(repo, branch, LIST_PAGES_PANE_OPEN).catch(() => null);
+        return pr ? { id: pr.id, number: pr.number } : null;
+      },
+      git: async (args) =>
+        git.cwd ? await run(io)(["git", ...args], git.cwd).catch(() => null) : null,
+    };
   }
 
   // ---- notes ----
@@ -829,7 +905,7 @@ export function register(on: CcOn): void {
     }
   }
 
-  /** /gitapprove-runs: reads answer at once; rerun, cancel and dispatch need --yes. */
+  /** /gitapprove-runs: reads answer at once; every write needs --yes. */
   async function runsCommand(io: CcApi, arg: string): Promise<{ text: string }> {
     const parsed = parseRunsArgs(arg);
     if ("error" in parsed) return { text: parsed.error };
@@ -838,6 +914,8 @@ export function register(on: CcOn): void {
       return { text: rerunConfirmText(parsed.number, parsed.failedOnly) };
     if (parsed.action === "cancel" && !parsed.yes)
       return { text: cancelConfirmText(parsed.number) };
+    if ((parsed.action === "rerun-job" || parsed.action === "cancel-job") && !parsed.yes)
+      return { text: jobConfirmText(parsed) };
     await refreshGit(io, false).catch(() => undefined);
     if (parsed.action === "dispatch" && !parsed.yes) {
       const ref = parsed.ref ?? git.branch;
@@ -859,7 +937,7 @@ export function register(on: CcOn): void {
         case "view": {
           const detail = await c.getRun(repo, parsed.number);
           if (!detail) return { text: `Run #${parsed.number} was not found.` };
-          const url = runWebUrl(data.webBase, detail.run);
+          const url = runWebUrl(data.webBase, detail.run, data.repo);
           return { text: runDetailText(detail, now()) + (url ? `\n${url}` : "") };
         }
         case "logs": {
@@ -897,6 +975,25 @@ export function register(on: CcOn): void {
         case "cancel": {
           await c.cancelRun(repo, parsed.number);
           return { text: cancelDoneText(parsed.number) };
+        }
+        case "rerun-job":
+        case "cancel-job": {
+          let number = parsed.run;
+          if (number === null) {
+            const latest = (await c.listRuns(repo, { branch: git.branch, limit: 1 })).runs[0];
+            if (!latest) return { text: `No Actions runs for ${repo} ${git.branch ?? ""}.`.trim() };
+            number = latest.number;
+          }
+          const detail = await c.getRun(repo, number);
+          if (!detail) return { text: `Run #${number} was not found.` };
+          const found = findJob(detail.jobs, parsed.job);
+          if ("error" in found) return { text: found.error };
+          if (parsed.action === "rerun-job") {
+            await c.rerunJob(repo, found.job.id);
+            return { text: jobRerunDoneText(found.job.name, number) };
+          }
+          await c.cancelJob(repo, found.job.id);
+          return { text: jobCancelDoneText(found.job.name, number) };
         }
         case "dispatch": {
           const ref = parsed.ref ?? git.branch;
@@ -1789,6 +1886,19 @@ export function register(on: CcOn): void {
             // Whole, never cut (AGENTS.md, Model context): this text reaches the model.
             return { text: formatEvidenceLogs(res) };
           }
+          case "gitapprove-evidence-run": {
+            if (arg.trim() && arg.trim() !== "--yes")
+              return { text: "Usage: /gitapprove-evidence-run --yes" };
+            const id = activePrId();
+            if (!id) return { text: "No GitApprove PR for this branch." };
+            // It uses billed evidence time: without --yes it sends nothing.
+            if (arg.trim() !== "--yes")
+              return {
+                text: "This runs evidence on the pull request's newest commit on GitApprove and uses your organization's evidence time. Run /gitapprove-evidence-run --yes to start it.",
+              };
+            const r = await (await need(io)).startEvidenceRun(id);
+            return { text: `Evidence run ${r.runId} is queued.` };
+          }
           case "gitapprove-merge-queue": {
             const parsed = parseQueueArgs(arg);
             if ("error" in parsed) return { text: parsed.error };
@@ -1904,36 +2014,40 @@ export function register(on: CcOn): void {
             const helper = host ? { host, installed: await helperIsInstalled(io, host) } : null;
             return { text: forkCreatedText(git.repo, fork, remote, helper) };
           }
-          case "gitapprove-git-remote-addon": {
-            const parsed = parseGitRemoteAddonArgs(arg);
+          case "gitapprove-products": {
+            const parsed = parseProductsArgs(arg);
             if ("error" in parsed) return { text: parsed.error };
-            // A switch changes billing and whether the org can push: without
-            // --yes it only says what it would do; nothing is sent. Switching
-            // on first reads the state so the confirmation names the price
-            // and today's seat count; if that read fails, nothing is sent.
             const c = await need(io);
-            if (parsed.action === "set" && !parsed.yes)
+            // A switch changes billing: without --yes it only says what it would do, with the
+            // price and today's seats read first, and nothing is sent.
+            if (parsed.action === "status" || !parsed.yes) {
+              const { products } = await c.getOrgProducts();
+              if (parsed.action === "status") return { text: productsText(products) };
+              const product = products.find((p) => p.id === parsed.id);
               return {
-                text: gitRemoteAddonConfirmText(
-                  parsed.on,
-                  parsed.tier,
-                  parsed.on ? await c.getGitRemoteAddon() : undefined,
-                ),
+                text: product
+                  ? productConfirmText(product, parsed.on)
+                  : `There is no product "${parsed.id}". The products: ${products.map((p) => p.id).join(", ")}.`,
               };
-            if (parsed.action === "status")
-              return { text: gitRemoteAddonText(await c.getGitRemoteAddon()) };
-            return {
-              text: gitRemoteAddonText(
-                await c.setGitRemoteAddon({
-                  on: parsed.on,
-                  ...(parsed.tier ? { tier: parsed.tier } : {}),
-                }),
-              ),
-            };
+            }
+            const { products } = await c.setOrgProduct({ id: parsed.id, on: parsed.on });
+            return { text: productsText(products.filter((p) => p.id === parsed.id)) };
           }
+          case "gitapprove-ticket":
+            return { text: await ticketCommand(await projectDeps(io), arg) };
+          case "gitapprove-plan":
+            return { text: await planCommand(await projectDeps(io), arg) };
+          case "gitapprove-chat":
+            return { text: await chatCommand(await projectDeps(io), arg) };
+          case "gitapprove-needs-me":
+            return { text: await needsMeCommand(await projectDeps(io)) };
+          case "gitapprove-why":
+            return { text: await whyCommand(await projectDeps(io), arg) };
           case "gitapprove-pr": {
+            if (arg.toLowerCase() === "quiz")
+              return { text: await quizStateCommand(await projectDeps(io)) };
             if (arg.toLowerCase() !== "conflicts")
-              return { text: "Usage: /gitapprove-pr conflicts" };
+              return { text: "Usage: /gitapprove-pr conflicts|quiz" };
             await refreshGit(io, false).catch(() => undefined);
             syncCurrent();
             const id = activePrId();
@@ -1941,6 +2055,25 @@ export function register(on: CcOn): void {
             const number = current?.id === id ? current.number : null;
             const conflicts = await (await need(io)).getPrConflicts(id);
             return { text: conflictsText(conflicts, number) };
+          }
+          case "gitapprove-resolve-conflicts": {
+            // A billed write that commits to the PR's branch: not immediate, and without --yes it
+            // only says what it would do; nothing is sent.
+            const word = arg.trim().toLowerCase();
+            if (!["", "--yes", "status"].includes(word))
+              return { text: "Usage: /gitapprove-resolve-conflicts [--yes | status]" };
+            await refreshGit(io, false).catch(() => undefined);
+            syncCurrent();
+            const id = activePrId();
+            if (!id) return { text: "No GitApprove PR for this branch." };
+            const number = current?.id === id ? current.number : null;
+            if (word === "")
+              return {
+                text: `${resolveConfirmText(number === null ? "this pull request" : `PR #${number}`)} Nothing was sent: run /gitapprove-resolve-conflicts --yes to start it.`,
+              };
+            const c = await need(io);
+            if (word === "--yes") await c.startConflictAgent(id);
+            return { text: conflictAgentText(await c.getConflictAgent(id), number) };
           }
           case "gitapprove-alerts": {
             // Read only (deps:read): immediate. Dismissing is not offered here (it hides a risk).
@@ -2019,7 +2152,7 @@ export function register(on: CcOn): void {
             // It posts comments and is billed: without --yes it sends nothing.
             if (arg.trim() !== "--yes")
               return {
-                text: "This asks GitApprove to review the pull request (from a fork) and post its findings as comments, billed to your organization. Run /gitapprove-ai-review --yes to start it.",
+                text: "This asks GitApprove to review the pull request and post its findings as comments, billed to your organization. Run /gitapprove-ai-review --yes to start it.",
               };
             const r = await (await need(io)).startAiReview(id);
             return {

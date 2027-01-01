@@ -1,0 +1,26 @@
+# Supply-chain protection, the same as the repository root's
+# pnpm-workspace.yaml: do not install a package version until it has been
+# published for at least two days (2880 minutes), matching the Dependabot
+# cooldown in .github/dependabot.yml. This file also makes this directory
+# its own pnpm workspace root, so an install here (or `pnpm --dir plugins/claude-code
+# add ...` from the root) targets this package and its lockfile instead of
+# being hijacked by the root workspace. Never add --ignore-workspace to an
+# install here: pnpm then reads no workspace file at all, so this age rule
+# silently does not apply (scripts/test-supply-chain.ts refuses the flag).
+# A frozen-lockfile install resolves nothing new; the age rule applies
+# when this lockfile is updated.
+#
+# Exceptions: add a package to minimumReleaseAgeExclude only when waiting is
+# worse than the risk — a security fix for a vulnerability we are exposed to,
+# or a first-party package we publish ourselves. Pin the exception to one
+# version, `name@version` (for example `left-pad@1.3.0`), never a bare name:
+# a bare name exempts every future version of that package, including a
+# compromised one published tomorrow. Put the reason in a comment directly
+# above the entry (the supply-chain suite requires it) and in the commit
+# that adds it, and remove the exception once the version is older
+# than the minimum age. Do not add an exception just to get a feature sooner.
+# No workspace members: this file exists for the age rule and to be its own
+# workspace root, not to gather subpackages into one install.
+packages: []
+minimumReleaseAge: 2880
+minimumReleaseAgeExclude: []

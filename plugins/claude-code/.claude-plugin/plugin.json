@@ -1,7 +1,7 @@
 {
   "name": "gitapprove",
-  "version": "0.1.0",
-  "description": "GitApprove inside Claude Code: a review pane (queue, PR outline inputs, comment-inbox threads, checks, PR splitting, local change outline, Quiz me, Actions runs), a status band, and guards for force-pushes and merges. Includes the GitApprove MCP server.",
+  "version": "0.1.1",
+  "description": "GitApprove inside Claude Code: a review pane (queue, PR outline inputs, comment-inbox threads, checks, PR splitting, local change outline, Quiz me, Actions runs), a status band, and guards for force-pushes and merges.",
   "author": { "name": "GitApprove" },
   "homepage": "https://gitapprove.com",
   "license": "Apache-2.0",

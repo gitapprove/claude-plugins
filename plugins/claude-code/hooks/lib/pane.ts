@@ -28,7 +28,8 @@ import type {
   QuizState,
   SplitStateLite,
 } from "./api.ts";
-import { attestationLine } from "./api.ts";
+import { attestationLine, pullWebUrl, repoWebPath } from "./api.ts";
+import { quizRequirementText } from "./projects.ts";
 import type { Note } from "./notes.ts";
 import { previewEnvText } from "./pages.ts";
 import {
@@ -39,6 +40,8 @@ import {
   type LogSide,
   parseLogKind,
   parseLogSide,
+  notRunText,
+  olderText,
 } from "./evidenceLogs.ts";
 import {
   runLine,
@@ -503,7 +506,7 @@ export function renderPane(
           ),
         );
     }
-    out.push(...rulesLines(pr.id));
+    out.push(...rulesLines(pr));
     out.push(...criteriaLines(d.criteria ?? null));
     for (const [i, line] of prDepsLines(d.deps, d.depSummary).entries())
       out.push(i === 0 ? head(line) : text(line));
@@ -511,13 +514,13 @@ export function renderPane(
     out.push(...evidenceLogsPanel(pr.id));
     out.push(
       h.Link({
-        href: `${d.webBase}/review/${encodeURIComponent(pr.id)}`,
+        href: pullWebUrl(d.webBase, pr),
         label: "Open the Matryoshka outline on the web",
       }),
     );
     out.push(
       h.Link({
-        href: `${d.webBase}/review/${encodeURIComponent(pr.id)}?tab=architecture`,
+        href: `${pullWebUrl(d.webBase, pr)}?tab=architecture`,
         label: "Open the Architecture tab on the web",
       }),
     );
@@ -529,7 +532,7 @@ export function renderPane(
    * Merge requirements from the base branch's rulesets and the repository's open secret alerts.
    * Read only: rules are edited, bypassed and alerts resolved on the web or with the CLI.
    */
-  function rulesLines(prId: string): CcNode[] {
+  function rulesLines(pr: PrDetail): CcNode[] {
     const out: CcNode[] = [];
     const rules = d.mergeRequirements;
     if (rules?.requirements.length) {
@@ -539,7 +542,7 @@ export function renderPane(
         out.push(text(clean(`${mark[r.state]} ${r.message} (${r.rulesetName})`)));
       out.push(
         h.Link({
-          href: `${d.webBase}/review/${encodeURIComponent(prId)}`,
+          href: pullWebUrl(d.webBase, pr),
           label: "Open the merge control on the web",
         }),
       );
@@ -549,7 +552,7 @@ export function renderPane(
       out.push(text(`Open secret alerts in this repository: ${alerts.count}`, { color: "red" }));
       out.push(
         h.Link({
-          href: `${d.webBase}/repos/${encodeURIComponent(alerts.repoId)}/security`,
+          href: `${d.webBase}${repoWebPath(pr.repoFullName)}/security`,
           label: "Open the alerts on the web",
         }),
       );
@@ -569,7 +572,7 @@ export function renderPane(
         );
       out.push(
         h.Link({
-          href: `${d.webBase}/repos/${encodeURIComponent(scan.alerts[0]!.repoId)}/security?view=code`,
+          href: `${d.webBase}${repoWebPath(pr.repoFullName)}/security?view=code`,
           label: "Open code scanning on the web",
         }),
       );
@@ -578,11 +581,12 @@ export function renderPane(
   }
 
   /**
-   * The acceptance criteria of the PR's tickets: the stored check's verdict and what the evidence
-   * run shows for each, with the findings that contradict one. Read only; the pane starts no check.
+   * The acceptance criteria of the PR's tickets and description: the stored check's verdict and what
+   * the evidence run shows for each, with the findings that contradict one. Read only; the pane
+   * starts no check.
    */
   function criteriaLines(ac: AcceptanceCriteria | null): CcNode[] {
-    if (!ac?.configured) return [];
+    if (!ac) return [];
     const out: CcNode[] = [];
     for (const t of ac.tickets) {
       if (!t.criteria.length) continue;
@@ -596,6 +600,7 @@ export function renderPane(
         const verdict = c.verdict ? (c.judged ? c.verdict : "not judged") : "unchecked";
         const ev = c.captureEvidence ? ` · ${EVIDENCE_WORDS[c.captureEvidence.status]}` : "";
         out.push(text(`[${verdict}${ev}] ${c.criterion}`));
+        if (c.concern) out.push(text(`  to confirm: ${c.concern}`));
         for (const i of c.captureEvidence?.items ?? [])
           if (i.finding) out.push(text(`  finding (${i.file}:${i.startLine}): ${i.finding}`));
       }
@@ -684,9 +689,12 @@ export function renderPane(
       .slice(0, 4);
     // The run's verdict leads; a run with nothing to show says why in the verdict's own words.
     const verdict = run?.stale ? null : (run?.verdict ?? null);
+    const notRun = notRunText(ev);
+    if (notRun) return text(`Evidence: ${notRun}. /gitapprove-evidence-run --yes runs it.`);
+    const older = olderText(ev);
     return text(
       run
-        ? `Evidence: ${verdict?.label ? `${verdict.label}. ` : ""}${verdict?.label === "Nothing to show" ? `${verdict.summary ?? ""} ` : ""}${run.status}${run.stale ? " (stale: an older commit)" : ""}${blocked.length ? ` · setup problems: ${blocked.join(", ")}` : ""}${findings > 0 && !run?.stale ? ` · ${findings} finding${findings === 1 ? "" : "s"} to review` : ""}${cases}${coverage}${ci}${claims.length && !run?.stale ? ` · claims shown: ${claimsShown}/${claims.length}` : ""}${notSaved > 0 && !run?.stale ? ` · ${notSaved} artifact${notSaved === 1 ? " was" : "s were"} not saved` : ""}`
+        ? `Evidence: ${verdict?.label ? `${verdict.label}. ` : ""}${verdict?.label === "Nothing to show" ? `${verdict.summary ?? ""} ` : ""}${run.status}${blocked.length ? ` · setup problems: ${blocked.join(", ")}` : ""}${findings > 0 && !run?.stale ? ` · ${findings} finding${findings === 1 ? "" : "s"} to review` : ""}${cases}${coverage}${ci}${claims.length && !run?.stale ? ` · claims shown: ${claimsShown}/${claims.length}` : ""}${notSaved > 0 && !run?.stale ? ` · ${notSaved} artifact${notSaved === 1 ? " was" : "s were"} not saved` : ""}${older ? ` · until then: ${older}` : ""}`
         : ev.repoEnabled === false
           ? "Evidence: off for this repository (`evidence: { enabled: false }` in .gitapprove.yaml, or that file could not be read)."
           : "Evidence: no run yet.",
@@ -871,6 +879,8 @@ export function renderPane(
     const out: CcNode[] = [head(d.pr ? `Quiz me on #${d.pr.number}` : "Quiz me")];
     const st = d.quiz.state;
     if (!st) return [...out, dim("Not loaded."), btn("qz-refresh", "Refresh", a.refresh)];
+    const required = quizRequirementText(st.requirement);
+    if (required) out.push(text(required, { color: st.requirement?.passed ? "green" : "yellow" }));
     if (st.status === "declined") {
       out.push(
         text(
@@ -1011,7 +1021,7 @@ export function renderPane(
       out.push(text(`• ${b}`));
     out.push(
       h.Link({
-        href: `${d.webBase}/review/${encodeURIComponent(pr.id)}`,
+        href: pullWebUrl(d.webBase, pr),
         label: "Open the checks on the web",
       }),
     );
@@ -1048,7 +1058,7 @@ export function renderPane(
       out.push(head(`Jobs of #${r.latest.run.number}`));
       for (const j of r.latest.jobs)
         out.push(text(`${statusMark(j)} ${j.name} · ${statusWord(j)}`));
-      const url = runWebUrl(d.webBase, r.latest.run);
+      const url = runWebUrl(d.webBase, r.latest.run, d.repo);
       if (url) out.push(h.Link({ href: url, label: "Open the run and its logs on the web" }));
     }
     out.push(

@@ -20,8 +20,6 @@ export interface ConflictFile {
   theirs: ConflictSide | null;
   binary: boolean;
   tooLarge: boolean;
-  autoMergeable: boolean;
-  merged: string | null;
   marked: string | null;
 }
 export interface PrConflicts {
@@ -33,6 +31,21 @@ export interface PrConflicts {
   upToDate: boolean;
   conflicted: boolean;
   files: ConflictFile[];
+}
+
+/** GET /api/v1/prs/{id}/conflicts/agent: the agent that resolves conflicts and commits the merge. */
+export interface PrConflictAgent {
+  automatic: { on: boolean; decidedBy: "organization" | "repository" };
+  available: boolean;
+  reason: string | null;
+  run: ConflictRun | null;
+}
+export interface ConflictRun {
+  status: string;
+  files: string[];
+  summary: string | null;
+  error: string | null;
+  commitSha: string | null;
 }
 
 /** GET /api/v1/prs/{id}/requirements: what the approval rules find. */
@@ -47,6 +60,13 @@ export interface PrRequirements {
   agentAuthored: boolean;
   agentReason: string | null;
   error: string | null;
+  /** Null or absent where no quiz is required. `you` is your own result. */
+  quiz?: {
+    mode: "approvals" | "approvals_and_merges";
+    required: boolean;
+    waived: string | null;
+    you: "passed" | "not_passed" | null;
+  } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,8 +136,6 @@ export function conflictFileText(f: ConflictFile): string {
   if (!f.resolvable) lines.push("This one cannot be resolved on GitApprove: use git.");
   if (f.binary) lines.push("Binary file: no text to show.");
   else if (f.tooLarge) lines.push("Too large to show as text.");
-  else if (f.autoMergeable)
-    lines.push("The two sides changed different lines, so their edits can be combined.");
   else if (f.marked !== null) lines.push(plainContent(f.marked));
   else {
     const sides: [string, ConflictSide | null][] = [
@@ -131,6 +149,29 @@ export function conflictFileText(f: ConflictFile): string {
   }
   return lines.join("\n");
 }
+
+/** How the agent's latest run stands. Its words are about repository content: control characters go. */
+export function conflictAgentText(a: PrConflictAgent, number: number | null): string {
+  const pr = number === null ? "this pull request" : `PR #${number}`;
+  if (!a.run)
+    return a.available
+      ? `The agent has not worked on the conflicts of ${pr}.`
+      : `The agent cannot resolve the conflicts of ${pr}: ${oneLine(a.reason ?? "")}`;
+  const r = a.run;
+  const said = plainContent(r.summary ?? "");
+  switch (r.status) {
+    case "queued":
+    case "running":
+      return `The agent is resolving the conflicts of ${pr}. It commits the merge when it is done.`;
+    case "resolved":
+      return `The agent resolved the conflicts of ${pr} in ${(r.commitSha ?? "").slice(0, 7)}.${said ? `\n\n${said}` : ""}`;
+    default:
+      return `The agent committed nothing to ${pr}: ${plainContent(r.error ?? "it stopped")}`;
+  }
+}
+
+export const resolveConfirmText = (pr: string): string =>
+  `Have GitApprove's agent resolve the conflicts of ${pr} and commit the merge to its branch? It does not show the resolution first, it is billed, and approvals given so far stop counting.`;
 
 export function conflictsText(c: PrConflicts, number: number | null): string {
   const pr = number === null ? "This pull request" : `PR #${number}`;

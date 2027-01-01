@@ -170,3 +170,27 @@ export function formatEvidenceLogs(res: EvidenceLogsResponse): string {
   }
   return out.join("\n");
 }
+
+/**
+ * The evidence status when it says nothing of the newest commit: that evidence has not run for it,
+ * and what an earlier commit's run shows. Null when the newest commit has a run.
+ */
+export function notRunText(ev: Record<string, unknown>): string | null {
+  const run = ev.run as { stale?: boolean } | null | undefined;
+  if (run && !run.stale) return null;
+  const older = olderText(ev);
+  return older
+    ? `not run for the newest commit, ${older}`
+    : run
+      ? "not run for the newest commit"
+      : null;
+}
+
+/** "3 items from commit abc1234", when the newest commit has no finished run and an earlier one has. */
+export function olderText(ev: Record<string, unknown>): string | null {
+  const older = ev.older as { headSha?: string; items?: unknown[] } | null | undefined;
+  const n = older?.items?.length ?? 0;
+  return n
+    ? `${n} item${n === 1 ? "" : "s"} from commit ${(older?.headSha ?? "").slice(0, 7)}`
+    : null;
+}
