@@ -31,17 +31,8 @@ Signing in does not open the pane by itself. `/gitapprove-logout` revokes the ke
 
 ## Commands
 
-Type `/gitapprove` to see every command with its description. Some common ones:
-
-| Command                  | What it does                                             |
-| ------------------------ | -------------------------------------------------------- |
-| `/gitapprove [pr]`       | Open the pane                                            |
-| `/gitapprove-inbox`      | Pull requests waiting on you                             |
-| `/gitapprove-preflight`  | Outline your uncommitted and unpushed changes            |
-| `/gitapprove-split [pr]` | A pull request's split, or propose one for local changes |
-| `/gitapprove-runs`       | The branch's GitApprove Actions runs                     |
-| `/gitapprove-search`     | Search your organization's code and pull requests        |
-| `/gitapprove-quiz`       | Quiz me on a pull request                                |
+Type `/gitapprove` to see every command with its description, or read the
+[documentation](https://gitapprove.com/developers/editors#claude-code-mod).
 
 Many commands that commit code or start billed work only say what they would do until you repeat them
 with `--yes`. Some act at once: `/gitapprove-fix` commits fixes to the pull request's branch,

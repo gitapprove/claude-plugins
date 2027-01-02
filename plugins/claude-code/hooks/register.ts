@@ -208,7 +208,7 @@ export const PANE_ID = "gitapprove";
 export { POLL_MS };
 
 /** Reported to the approval page, and to the server with every request. */
-const MOD_VERSION = "0.1.1";
+const MOD_VERSION = "0.1.2";
 /** Where a browser sign-in's key is kept, in the mod's own store. */
 export const SIGN_IN_KEY = "signIn";
 
